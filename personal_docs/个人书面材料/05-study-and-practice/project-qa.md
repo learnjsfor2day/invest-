@@ -2,6 +2,10 @@
 
 整理日期：2026-10-19。适用方向：工业 AI 应用、制造业算法、Agent/RAG 应用研发。
 
+局部更新：2026-11-12，新增 B21—B24，覆盖模型与代码分工、工具失败处理、检索与生成错误定位、L0 与端到端评测分工，含精简中英文口述答案；其他题目保留原整理版本。
+
+局部更新：2026-11-18，新增 B25，记录智能填单助手中 Hook、Skill 与 Tool 的分工及精简中英文口述答案。
+
 本文按已有底稿编写口述答案，不是另起一套理想架构。顺序为产线诊断、售后客服、压装判异，最后是跨项目问题。没有重新运行业务代码或查询生产数据。岗位名称统一为“算法研发工程师”。
 
 ## 怎么使用
@@ -140,7 +144,7 @@
 
 ---
 
-## B. 售后客服与知识库：20题
+## B. 售后客服与知识库：25题
 
 ### B01 ★ 客服Agent一轮请求的完整链路是什么？
 
@@ -263,6 +267,60 @@
 **答：** 我会分层评估。检索看目标卡Hit@k、首个相关结果的MRR以及错产品、无答案问题；门控看错误接受和有答案却拒绝；生成看是否忠于知识、有没有越界承诺；业务工具看字段、调用和实际结果；端到端分别看在线解决、有效派单、转人工、放弃和异常终止。工程上再看各阶段延迟、P95、失败与降级比例。
 
 **继续追问：** 单个目标卡可用Hit@k，多相关卡再定义Recall@k及平均方式；RRF字段贡献只能解释候选从哪里来，不能解释重排模型的判断。上述是完整评估方案，不表示当前全部指标都有实测值。
+
+---
+
+### B21 ★ 哪些决策交给大模型，哪些由确定性代码执行？
+
+**中文口述：** 我们按“语义理解交给模型，业务约束交给代码”划分。大模型结合对话和 Skill 判断用户意图、提取信息，决定追问什么、推荐什么方案或调用哪个工具；确定性代码负责固定预处理、设备与字段校验、状态持久化及业务接口执行。例如填单时，模型提取联系人和地址，工具检查目标设备与创建条件，再调用接口；接口失败就保留草稿并反馈失败，不能把“已收集”说成“已提交”。核心是模型提出动作，代码校验和执行，业务回执决定实际结果。
+
+**English answer:** We separate semantic understanding from business enforcement. The LLM uses the conversation and Skills to identify intent, extract information, and decide what to ask, recommend, or call next. Deterministic code handles the preprocessing pipeline, device and field validation, state persistence, and business API execution. For example, the model extracts contact details for a repair ticket, while the tool checks the target device and creation requirements before calling the API. If the call fails, we retain the draft and report the failure rather than claim successful submission. The model proposes actions; code validates and executes them; business responses determine the actual outcome.
+
+**追问提醒：** 固定 pipeline 中可以包含辅助模型调用，确定的是处理顺序，不是所有中间结果。Skill 中的意愿确认等提示词规则不等于代码硬保证；当前部分规则仍依赖模型遵循指令。
+
+---
+
+### B22 ★ 工具调用失败，与调用成功但没有有用结果，分别怎么处理？
+
+**中文口述：** 我会区分服务故障和正常无命中。对超时等瞬态故障采用有限重试，仍失败时明确服务暂不可用，不能据此判断知识不存在。正常无命中时，先检查产品范围和查询表达；缺少设备信息就追问 SN，通过设备接口获取产品范围后再检索，信息完整则保留原意改写 query 再查。仍无适用方案时，根据业务进入维修填单或征询转人工意愿，避免无限重试。
+
+**English answer:** I distinguish service failures from valid empty results. For transient timeouts, I would use bounded retries; if the service remains unavailable, I report that limitation rather than conclude that the knowledge does not exist. For empty results, I check the product scope and query. If device information is missing, I ask for the serial number and look up the product scope before searching. Otherwise, I reformulate the query without changing the customer's intent. If retrieval still finds no suitable solution, I follow the appropriate repair-ticket or human-handoff workflow rather than retry indefinitely.
+
+**实现边界与追问提醒：**
+- 有限重试是回答中的处理方案；已核查的知识客户端没有显式重试循环，框架或上游是否提供重试尚未确认，不表述为当前已完整实现。
+- 自动检索路径是先取得产品范围，再带 `product_scope` 查询；不能反过来说成返回卡片后才统一追问 SN。
+- 当前首次无命中提示改写后再查，后续无命中给出业务分流指引；这是策略提示，不是代码强制的全局两次检索上限。
+- 服务不可用、没有达到门槛的知识卡、用户执行方案后反馈无效是不同状态；无命中也不直接证明知识库中不存在相关知识。
+
+---
+
+### B23 ★ 回答错了，怎么区分检索问题和模型使用知识的问题？
+
+**中文口述：** 我们的评测集有人工标注的目标知识卡 ID。我会先对照实际检索结果，确认正确卡片是否召回、是否最终提供给模型。没查对时，依次检查 query 是否保留用户意图、产品过滤是否准确，以及排序和门控是否丢掉正确卡；确认是知识表达覆盖不足，再补充相似问或描述。如果正确卡已经提供给模型但回答仍错误，就对照知识内容和最终回复，检查是否遗漏适用条件、误解步骤或生成了无依据的内容。这样可以区分检索问题和知识使用问题，而不是所有错误都靠改提示词解决。
+
+**English answer:** Our evaluation set includes human-annotated target knowledge-card IDs. I compare those IDs with the actual retrieval results and check whether the correct card reached the model. If not, I inspect whether the query preserves the customer's intent, whether the product filters are correct, and whether ranking or the confidence gate removed the card. I expand similar questions or descriptions only when the issue is insufficient coverage of user expressions. If the correct card reached the model but the answer is still wrong, I compare the card with the response for omitted conditions, misinterpreted steps, or unsupported claims.
+
+**追问提醒：** `hits` 中存在目标卡不等于门控后的 `best` 可用；自动检索还要看 Hook 记录，不能只看主动 SearchKnowledge 调用。若其他卡也能正确回答，应复核标注覆盖，不能只因 ID 不同判定答案错误；ID 命中同样不能代替内容适用性检查。
+
+### B24 ★ 端到端也能检查知识命中，为什么还要单独做 L0？
+
+**中文口述：** 我们发现端到端的知识命中不仅取决于检索器，还受 Agent 是否发起检索、query 是否准确和产品信息是否完整影响，无法直接定位知识库检索效果。因此单独搭建 L0，用大模型从原始对话的用户消息中提炼检索问题，固定 query 和产品范围后直调知识接口，再与人工标注的目标卡 ID 比较命中及排名。L0 用于评估固定输入下的检索能力，端到端则验证 Agent 能否正确组织查询、使用知识并完成交互，两者结合才能定位问题。
+
+**English answer:** In end-to-end evaluation, knowledge retrieval depends not only on the retriever but also on whether the Agent searches, how accurately it constructs the query, and whether product information is available. We therefore built a separate L0 evaluation. An LLM consolidates the customer's messages from the source conversation into a retrieval query. We fix the query and product scope, call the knowledge API directly, and compare the returned IDs and rankings with the annotated target card. L0 measures retrieval under controlled inputs, while end-to-end evaluation checks whether the Agent can formulate queries, use the results, and handle the conversation effectively.
+
+**追问提醒：**
+- L0 输入是具体检索问句，不只是 `fault_repair` 之类的意图分类标签；SN 不混入故障 query，产品范围作为独立条件。
+- query 虽由模型预先生成，仍可能丢失条件或加入假设，应保留原始用户消息与生成依据，人工抽查并固定后再比较检索版本；不能说完全排除了模型影响。
+- 当前 L0 从已有映射中选单 gold 样本，并取得对应产品范围，属于已知适用范围的受控检索测试；不代表自然流量、未知产品或无答案场景的全量效果。
+- 结合 Hit@k、MRR、空结果与接口错误分析；接口错误单列，不能混为正常未命中或悄悄从报告消失。
+
+---
+
+### B25 智能填单助手如何实现？Skill、Hook 和 Tool 分别负责什么？
+
+**答：** 我把智能填单拆成上下文准备、对话收集和业务执行三层：Hook 提供设备信息和填单进度；Skill 指导模型从多轮对话中增量提取字段、只追问缺失项，并展示当前信息供用户核实；UpdateTicket Tool 负责字段校验、多设备草稿管理，以及与业务系统的幂等创建和持续更新。暂缺 SN 时先保存匿名草稿，绑定已验证设备且满足创建条件后再创建接入单，后续字段持续增量更新。模型负责理解和沟通，实际写入是否成功以接口回执为准，不能把本地草稿更新等同于业务系统提交成功。
+
+**English:** I separated the ticket-filling assistant into three layers: context preparation, conversational field collection, and business execution. Hooks provide device information and ticket progress. The Skill guides the model to extract fields incrementally across turns, ask only for missing information, and present the current details for review. The UpdateTicket tool handles field validation, per-device drafts, idempotent record creation, and subsequent updates to the service system. Without a verified device serial number, it saves an unbound draft; it creates the service record once the device and required creation fields are available. The model handles understanding and communication, while API responses determine whether the business update actually succeeded—a local draft update is not the same as a successful submission.
 
 ---
 
